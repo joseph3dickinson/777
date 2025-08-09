@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zombie Survival FPS</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    background: #222;
+    color: #0f0;
+    font-family: monospace, monospace;
+    user-select: none;
+    height: 100%;
+  }
+  #startScreen {
+    position: fixed;
+    top:0; left:0; right:0; bottom:0;
+    background: #111;
+    color: #0f0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    font-size: 24px;
+    z-index: 20;
+  }
+  #passwordInput {
+    font-size: 20px;
+    padding: 8px;
+    width: 140px;
+    text-align: center;
+    margin-top: 5px;
+    background: black;
+    border: 1px solid #0f0;
+    color: #0f0;
+  }
+  #passwordSubmit {
+    margin-top: 10px;
+    font-size: 18px;
+    padding: 6px 12px;
+    cursor: pointer;
+    background: black;
+    border: 1px solid #0f0;
+    color: #0f0;
+  }
+  #passwordError {
+    color: #f00;
+    margin-top: 10px;
+    height: 20px;
+    min-width: 150px;
+    text-align: center;
+  }
+  #overlay {
+    position: fixed;
+    top: 10px; left: 10px;
+    background: rgba(0,0,0,0.6);
+    padding: 8px 15px;
+    border-radius: 5px;
+    font-size: 16px;
+    user-select: none;
+    z-index: 10;
+    display: none;
+  }
+  #instructions {
+    position: fixed;
+    bottom: 10px; left: 10px;
+    width: 280px;
+    font-size: 14px;
+    background: rgba(0,0,0,0.6);
+    padding: 12px;
+    border-radius: 5px;
+    line-height: 1.3em;
+    user-select: none;
+    display: none;
+    z-index: 10;
+  }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+
+<div id="startScreen">
+  <div>Enter Password to Start</div>
+  <input id="passwordInput" type="password" autocomplete="off" autofocus />
+  <button id="passwordSubmit">Submit</button>
+  <div id="passwordError"></div>
+</div>
+
+<div id="overlay">
+  Ammo: <span id="ammo">---</span> |
+  Health: <span id="health">100</span> |
+  Weapon: <span id="weapon">AR-15</span> |
+  Wave: <span id="wave">1</span>
+</div>
+
+<div id="instructions">
+  Controls:<br/>
+  WASD - Move<br/>
+  Mouse - Aim & Shoot (hold left click)<br/>
+  Space - Jump<br/>
+  Shift - Sprint<br/>
+  Tab - Aim down sights<br/>
+  R - Reload<br/>
+  1-4 - Switch Weapons<br/>
+  Esc - Unlock mouse / pause<br/>
+  <br/>
+  Survive increasing zombie waves!
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.1/examples/js/controls/PointerLockControls.js"></script>
+
+<script>
+(() => {
+  // ==== Setup scene, camera, renderer ====
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+  const renderer = new THREE.WebGLRenderer({antialias:false});
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  // PointerLockControls (player)
+  const controls = new THREE.PointerLockControls(camera, document.body);
+  scene.add(controls.getObject());
+
+  // UI refs
+  const startScreen = document.getElementById('startScreen');
+  const passwordInput = document.getElementById('passwordInput');
+  const passwordSubmit = document.getElementById('passwordSubmit');
+  const passwordError = document.getElementById('passwordError');
+  const overlay = document.getElementById('overlay');
+  const instructions = document.getElementById('instructions');
+  const ammoElem = document.getElementById('ammo');
+  const healthElem = document.getElementById('health');
+  const weaponElem = document.getElementById('weapon');
+  const waveElem = document.getElementById('wave');
+
+  // --- Variables ---
+  const player = {
+    height: 1.8,
+    health: 100,
+    velocityY: 0,
+    speed: 0,
+    position: controls.getObject().position,
+    immunity: 0,
+  };
+
+  // Movement params
+  const walkSpeed = 5;
+  const sprintSpeed = 9;
+  const jumpVelocity = 8;
+  const gravity = 20;
+  let canJump = false;
+  let isSprinting = false;
+  let isAiming = false;
+
+  // Keyboard state
+  const keys = {};
+  window.addEventListener('keydown', (e) => {
+    keys[e.code] = true;
+    // Prevent default on space and tab to avoid page scroll
+    if(e.code === 'Space' || e.code === 'Tab') e.preventDefault();
+  });
+  window.addEventListener('keyup', (e) => {
+    keys[e.code] = false;
+  });
+
+  // Weapons setup
+  const weapons = {
+    ar15: { name: "AR-15", fireRate: 0.12, ammoMax: 30, ammo: 30, reloadTime: 2, damage: 15, lastShot: 0 },
+    sniper: { name: "Sniper", fireRate: 1.2, ammoMax: 5, ammo: 5, reloadTime: 3, damage: 80, lastShot: 0 },
+    smg: { name: "SMG", fireRate: 0.07, ammoMax: 40, ammo: 40, reloadTime: 1.5, damage: 10, lastShot: 0 },
+    shotgun: { name: "Shotgun", fireRate: 0.9, ammoMax: 8, ammo: 8, reloadTime: 2.5, damage: 40, pellets: 6, lastShot: 0 },
+  };
+  let currentWeaponKey = 'ar15';
+  let reloading = false;
+  let reloadStart = 0;
+
+  // Update ammo & weapon UI
+  function updateWeaponUI() {
+    const w = weapons[currentWeaponKey];
+    ammoElem.textContent = `${w.ammo} / ${w.ammoMax}`;
+    weaponElem.textContent = w.name;
+  }
+  updateWeaponUI();
+
+  // --- Zombies setup ---
+  class Zombie {
+    constructor(x,z){
+      this.group = new THREE.Group();
+      const skinMat = new THREE.MeshStandardMaterial({color: 0x228822});
+      const blackMat = new THREE.MeshStandardMaterial({color: 0x000000});
+
+      // Head
+      const head = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), skinMat);
+      head.position.set(0,2.8,0);
+      this.group.add(head);
+
+      // Eyes
+      const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.2,0.2,0.1), blackMat);
+      eyeL.position.set(-0.25,3,0.5);
+      const eyeR = eyeL.clone();
+      eyeR.position.x = 0.25;
+      this.group.add(eyeL, eyeR);
+
+      // Body
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1,1.5,0.5), skinMat);
+      body.position.set(0,1.3,0);
+      this.group.add(body);
+
+      // Arms
+      this.armL = new THREE.Mesh(new THREE.BoxGeometry(0.3,1.2,0.3), skinMat);
+      this.armL.position.set(-0.9,1.5,0);
+      this.group.add(this.armL);
+      this.armR = this.armL.clone();
+      this.armR.position.x = 0.9;
+      this.group.add(this.armR);
+
+      // Legs
+      this.legL = new THREE.Mesh(new THREE.BoxGeometry(0.4,1,0.4), skinMat);
+      this.legL.position.set(-0.3,0.5,0);
+      this.group.add(this.legL);
+      this.legR = this.legL.clone();
+      this.legR.position.x = 0.3;
+      this.group.add(this.legR);
+
+      this.group.position.set(x,0,z);
+
+      this.speed = 1.3 + Math.random()*0.5;
+      this.health = 50;
+      this.alive = true;
+      this.movementTimer = 0;
+    }
+    update(delta, playerPos){
+      if(!this.alive) return;
+      const dir = new THREE.Vector3();
+      dir.subVectors(playerPos, this.group.position);
+      dir.y = 0;
+      const dist = dir.length();
+      dir.normalize();
+      if(dist > 1) {
+        this.group.position.addScaledVector(dir, this.speed * delta);
+        const angle = Math.atan2(dir.x, dir.z);
+        this.group.rotation.y = angle;
+
+        this.movementTimer += delta * 8;
+        const swing = Math.sin(this.movementTimer)*0.5;
+        this.armL.rotation.x = swing;
+        this.armR.rotation.x = -swing;
+        this.legL.rotation.x = -swing;
+        this.legR.rotation.x = swing;
+      } else {
+        this.armL.rotation.x = 0;
+        this.armR.rotation.x = 0;
+        this.legL.rotation.x = 0;
+        this.legR.rotation.x = 0;
+      }
+    }
+    damage(amount){
+      if(!this.alive) return;
+      this.health -= amount;
+      if(this.health <= 0){
+        this.alive = false;
+        scene.remove(this.group);
+        zombiesAlive--;
+      }
+    }
+  }
+
+  // Zombies list
+  const zombies = [];
+  let zombiesToSpawn = 0;
+  let zombiesAlive = 0;
+  let waveInProgress = false;
+  let currentWave = 1;
+  let spawnTimer = 0;
+  const spawnInterval = 1.5;
+
+  function spawnZombie(difficultyMul = 1){
+    const spawnDist = 30;
+    const angle = Math.random() * Math.PI * 2;
+    const x = Math.cos(angle) * spawnDist;
+    const z = Math.sin(angle) * spawnDist;
+    const zmb = new Zombie(x,z);
+    zmb.health *= difficultyMul;
+    zmb.speed *= difficultyMul;
+    scene.add(zmb.group);
+    zombies.push(zmb);
+    zombiesAlive++;
+  }
+
+  function startWave(waveNum){
+    zombiesToSpawn = 5 + waveNum * 3;
+    zombiesAlive = 0;
+    waveInProgress = true;
+    spawnTimer = 0;
+    currentWave = waveNum;
+    waveElem.textContent = currentWave;
+  }
+
+  // --- House construction ---
+  // Floor
+  const floorGeom = new THREE.BoxGeometry(40, 1, 40);
+  const floorMat = new THREE.MeshStandardMaterial({color: 0x222222});
+  const floor = new THREE.Mesh(floorGeom, floorMat);
+  floor.position.y = 0;
+  scene.add(floor);
+
+  // Walls
+  const wallHeight = 20;
+  const wallThickness = 1;
+
+  function makeWall(w, h, d, x, y, z){
+    const geom = new THREE.BoxGeometry(w, h, d);
+    const mat = new THREE.MeshStandardMaterial({color: 0x444444});
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(x, y, z);
+    scene.add(mesh);
+    return mesh;
+  }
+
+  const frontWall = makeWall(40, wallHeight, wallThickness, 0, wallHeight/2, -20);
+  const backWall = makeWall(40, wallHeight, wallThickness, 0, wallHeight/2, 20);
+  const leftWall = makeWall(wallThickness, wallHeight, 40, -20, wallHeight/2, 0);
+  const rightWall = makeWall(wallThickness, wallHeight, 40, 20, wallHeight/2, 0);
+
+  // Boards on windows (just added for visual blocking)
+  function addBoards(wall, horiz, vert){
+    const boards = [];
+    const w = wall.geometry.parameters.width || wall.geometry.parameters.depth;
+    const h = wall.geometry.parameters.height;
+    for(let i=1; i<=horiz; i++){
+      for(let j=1; j<=vert; j++){
+        const bw = w / (horiz*1.2);
+        const bh = h / (vert*1.2);
+        const bt = 0.2;
+        const boardGeom = new THREE.BoxGeometry(bw, bh, bt);
+        const boardMat = new THREE.MeshStandardMaterial({color: 0x666666});
+        const board = new THREE.Mesh(boardGeom, boardMat);
+        const posX = (i - (horiz+1)/2)*(w/horiz);
+        const posY = (j - (vert+1)/2)*(h/vert);
+        let offsetZ = 0;
+        if(wall === frontWall) offsetZ = 0.6;
+        else if(wall === backWall) offsetZ = -0.6;
+        else if(wall === leftWall) offsetZ = 0.6;
+        else if(wall === rightWall) offsetZ = -0.6;
+
+        if(wall === frontWall || wall === backWall){
+          board.position.set(posX, posY, offsetZ);
+        } else {
+          board.rotation.y = Math.PI/2;
+          board.position.set(offsetZ, posY, posX);
+        }
+        wall.add(board);
+        boards.push(board);
+      }
+    }
+    return boards;
+  }
+
+  addBoards(frontWall, 5, 4);
+  addBoards(backWall, 5, 4);
+  addBoards(leftWall, 4, 3);
+  addBoards(rightWall, 4, 3);
+
+  // Second floor
+  const secondFloor = makeWall(38, 1, 38, 0, wallHeight/2, 0);
+  secondFloor.material.color.set(0x333333);
+
+  // Roof
+  const roof = makeWall(40, 1, 40, 0, wallHeight+0.5, 0);
+  roof.material.color.set(0x555555);
+
+  // Lighting
+  scene.add(new THREE.AmbientLight(0x888888));
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.6);
+  dirLight.position.set(1,3,2);
+  scene.add(dirLight);
+
+  // --- Player variables ---
+  controls.getObject().position.set(0, player.height, 0);
+
+  // --- Movement and physics ---
+  let velocity = new THREE.Vector3();
+  let direction = new THREE.Vector3();
+
+  // --- Mouse hold shooting ---
+  let mouseDown = false;
+  window.addEventListener('mousedown', () => { mouseDown = true; });
+  window.addEventListener('mouseup', () => { mouseDown = false; });
+
+  // --- Weapon shooting ---
+  function shoot() {
+    if(reloading) return;
+    const now = performance.now() / 1000;
+    const w = weapons[currentWeaponKey];
+    if(now - w.lastShot < w.fireRate) return;
+    if(w.ammo <= 0) return;
+
+    w.ammo--;
+    updateWeaponUI();
+    w.lastShot = now;
+
+    raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+
+    if(currentWeaponKey === "shotgun") {
+      const hits = [];
+      for(let i=0; i<w.pellets; i++){
+        const spreadX = (Math.random()-0.5)*0.1;
+        const spreadY = (Math.random()-0.5)*0.1;
+        const dir = new THREE.Vector3(0,0,-1);
+        dir.applyQuaternion(camera.quaternion);
+        dir.x += spreadX;
+        dir.y += spreadY;
+        dir.normalize();
+        raycaster.set(camera.position, dir);
+        const hit = checkZombieHit(raycaster);
+        if(hit) hits.push(hit);
+      }
+      for(let h of hits) h.damage(w.damage);
+    } else {
+      const hit = checkZombieHit(raycaster);
+      if(hit) hit.damage(w.damage);
+    }
+  }
+
+  // Raycaster and hit detection
+  const raycaster = new THREE.Raycaster();
+  function checkZombieHit(ray){
+    const hits = [];
+    for(const zmb of zombies){
+      if(!zmb.alive) continue;
+      const box = new THREE.Box3().setFromObject(zmb.group);
+      if(ray.ray.intersectsBox(box)){
+        hits.push(zmb);
+      }
+    }
+    if(hits.length === 0) return null;
+    hits.sort((a,b) => {
+      return a.group.position.distanceTo(camera.position) - b.group.position.distanceTo(camera.position);
+    });
+    return hits[0];
